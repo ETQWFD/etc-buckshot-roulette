@@ -234,32 +234,41 @@ const engine = new Engine(GODOT_CONFIG);
 		initializing = false;
 	}
 
-	// GitHub Pages 不能自定义响应头，用 Service Worker 给页面文档注入 COOP/COEP 以启用 SharedArrayBuffer
+	// GitHub Pages 不能自定义响应头：用 Service Worker 给页面文档与 Worker 脚本注入 COOP/COEP/CORP
+	let coiReason = '';
+	const COI_KEY = 'etc_coi_attempts';
 	async function ensureCrossOriginIsolation() {
 		if (window.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined') {
-			try { sessionStorage.removeItem('etc_coi_reload'); } catch (e) {}
+			try { sessionStorage.removeItem(COI_KEY); } catch (e) {}
 			return true;
 		}
-		if (!('serviceWorker' in navigator)) return false;
-		let reloaded = false;
-		try { reloaded = sessionStorage.getItem('etc_coi_reload') === '1'; } catch (e) {}
-		if (reloaded) return false;
-		setStatusNotice('正在启用跨域隔离（首次加载会自动刷新一次）…');
+		if (!('serviceWorker' in navigator)) {
+			coiReason = 'no-sw';
+			return false;
+		}
+		let attempts = 0;
+		try { attempts = parseInt(sessionStorage.getItem(COI_KEY) || '0', 10) || 0; } catch (e) {}
+		if (attempts >= 3) {
+			coiReason = 'attempts=' + attempts + ', controller=' + (!!navigator.serviceWorker.controller) + ', isolated=' + window.crossOriginIsolated;
+			return false;
+		}
+		try { sessionStorage.setItem(COI_KEY, String(attempts + 1)); } catch (e) {}
+		setStatusNotice('正在启用跨域隔离（第 ' + (attempts + 1) + ' 次，页面会自动刷新）…');
 		setStatusMode('notice');
 		try {
 			await navigator.serviceWorker.register('coi-sw.js', { scope: './' });
 			await navigator.serviceWorker.ready;
 			if (!navigator.serviceWorker.controller) {
 				await new Promise((resolve) => {
-					const t = setTimeout(resolve, 1500);
+					const t = setTimeout(resolve, 4000);
 					navigator.serviceWorker.addEventListener('controllerchange', () => { clearTimeout(t); resolve(); }, { once: true });
 				});
 			}
 		} catch (e) {
 			console.error(e);
+			coiReason = 'sw-error:' + (e && e.message ? e.message : e);
 			return false;
 		}
-		try { sessionStorage.setItem('etc_coi_reload', '1'); } catch (e) {}
 		location.reload();
 		await new Promise(() => {});
 		return false;
@@ -268,7 +277,7 @@ const engine = new Engine(GODOT_CONFIG);
 	(async function boot() {
 	const ok = await ensureCrossOriginIsolation();
 	if (!ok) {
-		displayFailureNotice('当前浏览器无法启用跨域隔离（SharedArrayBuffer）。\n请使用 Chrome / Edge / Safari 新版，或在系统浏览器中打开本页面。');
+		displayFailureNotice('无法启用跨域隔离（SharedArrayBuffer），游戏无法启动。\n请点右上角「…」选择「在浏览器打开」，或用 Chrome / Edge / Safari 打开本页面。\n[' + coiReason + ']');
 		return;
 	}
 	const missing = Engine.getMissingFeatures();
@@ -279,8 +288,8 @@ const engine = new Engine(GODOT_CONFIG);
 		setStatusMode('indeterminate');
 		(async function () {
 			try {
-				const totalSize = 127626400;
-				const chunks = 2;
+				const totalSize = 198094176;
+				const chunks = 3;
 				const pck = new Uint8Array(totalSize);
 				let offset = 0;
 				let lastShown = 0;
@@ -334,6 +343,7 @@ const engine = new Engine(GODOT_CONFIG);
 				setStatusMode('hidden');
 				initializing = false;
 			} catch (err) {
+				try { console.error('BOOT_ERR', err && err.stack ? err.stack : err); } catch (e) {}
 				displayFailureNotice(err);
 			}
 		})();
