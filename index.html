@@ -135,7 +135,7 @@ body {
 
 		<script src="index.js"></script>
 		<script>
-const GODOT_CONFIG = {"executable": "index", "mainPack": "index.pck", "canvasResizePolicy": 2, "args": [], "fileSizes": {"index.pck": 354419456, "index.wasm": 28972640}, "gdextensionLibs": []};
+const GODOT_CONFIG = {"executable": "index", "mainPack": "index.pck", "canvasResizePolicy": 2, "args": [], "fileSizes": {"index.wasm": 28972640}, "gdextensionLibs": []};
 const engine = new Engine(GODOT_CONFIG);
 
 (function () {
@@ -219,27 +219,41 @@ const engine = new Engine(GODOT_CONFIG);
 		displayFailureNotice(missingMsg + missing.join('\n'));
 	} else {
 		setStatusMode('indeterminate');
-		engine.startGame({
-			'onProgress': function (current, total) {
-				if (total > 0) {
-					statusProgressInner.style.width = `${(current / total) * 100}%`;
+		(async function () {
+			try {
+				const totalSize = 354419456;
+				const chunks = 4;
+				const pck = new Uint8Array(totalSize);
+				let offset = 0;
+				for (let i = 0; i < chunks; i++) {
+					const resp = await fetch('pck/index.pck.part' + i);
+					if (!resp.ok) throw new Error('pck part ' + i + ': HTTP ' + resp.status);
+					const ab = await resp.arrayBuffer();
+					pck.set(new Uint8Array(ab), offset);
+					offset += ab.byteLength;
+					statusProgressInner.style.width = `${(offset / totalSize) * 100}%`;
 					setStatusMode('progress');
-					if (current === total) {
-						// wait for progress bar animation
-						setTimeout(() => {
-							setStatusMode('indeterminate');
-						}, 500);
-					}
-				} else {
-					setStatusMode('indeterminate');
 				}
-			},
-		}).then(() => {
-			setStatusMode('hidden');
-			initializing = false;
-		}, displayFailureNotice);
+				setStatusMode('indeterminate');
+				engine.preloadFile(pck, 'index.pck');
+				const _origPreload = engine.preloadFile.bind(engine);
+				engine.preloadFile = function (file, path) {
+					if (file === 'index.pck') return Promise.resolve();
+					return _origPreload(file, path);
+				};
+				await engine.startGame({
+					'onProgress': function (current, total) {
+						if (total > 0) {
+							statusProgressInner.style.width = `${(current / total) * 100}%`;
+							setStatusMode('progress');
+						}
+					},
+				});
+				setStatusMode('hidden');
+				initializing = false;
+			} catch (err) {
+				displayFailureNotice(err);
+			}
+		})();
 	}
 }());
-		</script>
-	</body>
-</html>
