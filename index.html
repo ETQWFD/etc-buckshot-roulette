@@ -253,42 +253,102 @@ const engine = new Engine(GODOT_CONFIG);
 		setStatusMode('indeterminate');
 		(async function () {
 			try {
-				const totalSize = 203770080;
-				const chunks = 3;
+				const totalSize = 203764832;
+				const PART_COUNT = 6;
+				const basePart = Math.ceil(totalSize / PART_COUNT);
 				const pck = new Uint8Array(totalSize);
-				let offset = 0;
+				const partLen = [];
+				for (let i = 0; i < PART_COUNT; i++) {
+					partLen.push(i === PART_COUNT - 1 ? totalSize - basePart * i : basePart);
+				}
+				let bytesLoaded = 0;
 				let lastShown = 0;
+				const t0 = performance.now();
+				let lastT = t0, lastB = 0, speed = 0;
+				let cacheHits = 0;
 				const fmtMB = (n) => (n / 1048576).toFixed(1);
+				let statusLine = '';
 				function updateProgress(force) {
-					if (!force && offset - lastShown < 524288) return;
-					lastShown = offset;
-					const pct = Math.min(100, (offset / totalSize) * 100);
+					const now = performance.now();
+					if (now - lastT >= 500) {
+						speed = (bytesLoaded - lastB) / Math.max(0.001, (now - lastT) / 1000);
+						lastT = now; lastB = bytesLoaded;
+					}
+					if (!force && bytesLoaded - lastShown < 262144) return;
+					lastShown = bytesLoaded;
+					const pct = Math.min(100, (bytesLoaded / totalSize) * 100);
 					statusProgressInner.style.width = pct + '%';
-					statusProgressText.textContent = '加载资源 ' + fmtMB(offset) + ' / ' + fmtMB(totalSize) + ' MB (' + pct.toFixed(0) + '%)';
+					statusProgressText.textContent = '加载资源 ' + fmtMB(bytesLoaded) + ' / ' + fmtMB(totalSize) + ' MB (' + pct.toFixed(0) + '%) · ' + fmtMB(speed) + ' MB/s' + (cacheHits > 0 ? ' · 本地缓存加速 ' + cacheHits + '/' + PART_COUNT : '');
 				}
 				setStatusMode('progress');
 				updateProgress(true);
-				for (let i = 0; i < chunks; i++) {
-					const resp = await fetch('pck/index.pck.part' + i);
+				// 六路并行下载 + 浏览器本地缓存（第二次打开同一版本直接读本地缓存秒启）
+				let cache = null;
+				try {
+					if ('caches' in window) {
+						cache = await caches.open('etc-buckshot-pck-' + totalSize);
+						const names = await caches.keys();
+						for (const nm of names) {
+							if (nm.indexOf('etc-buckshot-pck-') === 0 && nm !== ('etc-buckshot-pck-' + totalSize)) {
+								await caches.delete(nm);
+							}
+						}
+					}
+				} catch (e) { cache = null; }
+				async function loadPart(i) {
+					const url = 'pck/index.pck.part' + i;
+					const off = basePart * i;
+					const want = partLen[i];
+					if (cache) {
+						try {
+							const cr = await cache.match(url);
+							if (cr && cr.ok) {
+								const ab = await cr.arrayBuffer();
+								if (ab.byteLength === want) {
+									pck.set(new Uint8Array(ab), off);
+									bytesLoaded += want;
+									cacheHits++;
+									updateProgress(false);
+									return;
+								}
+							}
+						} catch (e) {}
+					}
+					const resp = await fetch(url);
 					if (!resp.ok) throw new Error('pck part ' + i + ': HTTP ' + resp.status);
+					let merged;
 					if (resp.body && resp.body.getReader) {
 						const reader = resp.body.getReader();
+						const chunks = [];
+						let got = 0;
 						for (;;) {
 							const chunk = await reader.read();
 							if (chunk.done) break;
-							pck.set(chunk.value, offset);
-							offset += chunk.value.byteLength;
+							chunks.push(chunk.value);
+							got += chunk.value.byteLength;
+							bytesLoaded += chunk.value.byteLength;
 							updateProgress(false);
 						}
+						merged = new Uint8Array(got);
+						let pos = 0;
+						for (const c of chunks) { merged.set(c, pos); pos += c.byteLength; }
 					} else {
 						const ab = await resp.arrayBuffer();
-						pck.set(new Uint8Array(ab), offset);
-						offset += ab.byteLength;
+						merged = new Uint8Array(ab);
+						bytesLoaded += merged.byteLength;
+						updateProgress(false);
 					}
-					updateProgress(true);
+					if (merged.byteLength !== want) throw new Error('pck part ' + i + ' size ' + merged.byteLength + ' != ' + want);
+					pck.set(merged, off);
+					if (cache) {
+						try { await cache.put(url, new Response(merged, { headers: { 'Content-Type': 'application/octet-stream' } })); } catch (e) {}
+					}
 				}
+				const jobs = [];
+				for (let i = 0; i < PART_COUNT; i++) jobs.push(loadPart(i));
+				await Promise.all(jobs);
 				statusProgressInner.style.width = '100%';
-				statusProgressText.textContent = '资源加载完成，正在启动引擎…';
+				statusProgressText.textContent = (cacheHits === PART_COUNT ? '已从本地缓存极速加载（' : '资源加载完成（') + fmtMB(totalSize) + ' MB，用时 ' + ((performance.now() - t0) / 1000).toFixed(1) + ' 秒），正在启动引擎…';
 				setStatusMode('indeterminate');
 				engine.preloadFile(pck, 'index.pck');
 				const _origPreload = engine.preloadFile.bind(engine);
